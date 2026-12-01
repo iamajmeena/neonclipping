@@ -35,6 +35,16 @@ class LocalStudio(unittest.TestCase):
         with patch.object(studio_plans.smart,"_model",return_value="local"),patch.object(studio_plans.llm,"complete",return_value='{"indices":[0]}') as model:
             studio_plans.dialogue_plan(self.words,0,12,"trailer","")
         self.assertNotIn('worked.',model.call_args.args[1]['prompt'])
+    def test_local_planner_sizes_num_ctx_to_the_prompt(self):
+        with patch.object(studio_plans.smart,"_model",return_value="local"),patch.object(studio_plans.llm,"complete",return_value='{"indices":[0]}') as model:
+            studio_plans.dialogue_plan(self.words,0,12,"topic","zoom")
+        options=model.call_args.args[1]['options']
+        self.assertGreaterEqual(options['num_ctx'],4096)                       # never below Ollama's own default
+        self.assertGreaterEqual(options['num_ctx'],len(model.call_args.args[1]['prompt'])//4+800)   # room for the prompt at 4 chars/token plus the answer
+    def test_cloud_planner_sends_no_num_ctx(self):
+        with patch.object(studio_plans.smart,"_model",return_value="cloud:test-model"),patch.object(studio_plans.llm,"complete",return_value='{"indices":[0]}') as model:
+            studio_plans.dialogue_plan(self.words,0,12,"topic","zoom")
+        self.assertNotIn('num_ctx',model.call_args.args[1]['options'])
 
 
 class NativePosting(unittest.TestCase):
