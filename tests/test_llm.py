@@ -9,6 +9,7 @@ import llm
 class Mock(BaseHTTPRequestHandler):
     log = []
     script = []          # list of (status, body) answers, consumed in order; last one repeats
+    ollama = []          # /api/generate answers, consumed in order; last one repeats
 
     def log_message(self, *a):
         pass
@@ -17,7 +18,10 @@ class Mock(BaseHTTPRequestHandler):
         length = int(self.headers.get('Content-Length', 0))
         body = json.loads(self.rfile.read(length) or b'{}')
         Mock.log.append({'path': self.path, 'auth': self.headers.get('Authorization'), 'body': body})
-        status, payload = Mock.script.pop(0) if len(Mock.script) > 1 else Mock.script[0]
+        if self.path == '/api/generate':
+            status, payload = 200, (Mock.ollama.pop(0) if len(Mock.ollama) > 1 else Mock.ollama[0])
+        else:
+            status, payload = Mock.script.pop(0) if len(Mock.script) > 1 else Mock.script[0]
         data = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
@@ -30,6 +34,9 @@ class Mock(BaseHTTPRequestHandler):
 
 def answer(text):
     return (200, {'choices': [{'message': {'role': 'assistant', 'content': text}}]})
+
+def cut_off(text):
+    return (200, {'choices': [{'message': {'role': 'assistant', 'content': text}, 'finish_reason': 'length'}]})
 
 
 class LlmTests(unittest.TestCase):
@@ -102,6 +109,29 @@ class LlmTests(unittest.TestCase):
         Mock.script = [(429, {'error': 'slow down'}), answer('{"a": 2}')]
         self.assertEqual(json.loads(llm.cloud_complete('hi')), {'a': 2})
         self.assertEqual(len(Mock.log), 2)
+
+    def test_cut_off_answer_is_resent_once_with_a_larger_budget(self):
+        Mock.script = [cut_off('{"a":'), answer('{"a": 2}')]
+        self.assertEqual(json.loads(llm.cloud_complete('hi', budget=5)), {'a': 2})
+        self.assertEqual(Mock.log[0]['body']['max_tokens'], 5)
+        self.assertGreater(Mock.log[1]['body']['max_tokens'], 5)      # a different request, not an unchanged retry
+
+    def test_cut_off_again_after_the_resend_raises(self):
+        Mock.script = [cut_off('{"a":'), cut_off('{"a":')]
+        with self.assertRaises(llm.AnswerCutOff):
+            llm.cloud_complete('hi', budget=5)
+        self.assertEqual(len(Mock.log), 2)
+
+    def test_local_cut_off_answer_is_recognised(self):
+        old = llm.OLLAMA
+        llm.OLLAMA = f'http://127.0.0.1:{self.port}'
+        Mock.ollama = [{'response': '{"a":', 'done_reason': 'length'}, {'response': '{"a": 2}', 'done_reason': 'stop'}]
+        try:
+            with self.assertRaises(llm.AnswerCutOff):
+                llm.complete('llama3.2:3b', {'prompt': 'hi', 'options': {'num_predict': 5}})
+            self.assertEqual(json.loads(llm.complete('llama3.2:3b', {'prompt': 'hi', 'options': {'num_predict': 50}})), {'a': 2})
+        finally:
+            llm.OLLAMA = old
 
     def test_error_message_does_not_leak_key(self):
         Mock.script = [(401, {'error': 'bad key sk-SECRET-123'})]

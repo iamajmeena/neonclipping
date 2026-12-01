@@ -2,6 +2,7 @@
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import llm
 import wholepass
 
 
@@ -24,6 +25,13 @@ class WholePass(unittest.TestCase):
     def test_failure_is_quiet(self):
         with mock.patch('llm.complete', side_effect=RuntimeError('HTTP 500')):
             self.assertEqual(wholepass.proposals('m', words(), 300, 20, 45, 3), [])
+
+    def test_cut_off_window_is_reported_not_dropped_silently(self):
+        seen = []
+        with mock.patch('llm.complete', side_effect=llm.AnswerCutOff('the answer stopped at the output cap')):
+            got = wholepass.proposals('m', words(), 300, 20, 45, 3, report=lambda f, m: seen.append(m))
+        self.assertEqual(got, [])                                    # still never raises
+        self.assertTrue(any('skipped' in m for m in seen), seen)      # but the lost window is named
 
 
 if __name__ == '__main__':
