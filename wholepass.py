@@ -77,7 +77,8 @@ def proposals(model, words, duration, lo, hi, count, loud=None, chat=None, game_
             payload['think'] = False
         try:
             out = llm.parse_json(llm.complete(model, payload))
-        except Exception:      # noqa: BLE001 - one window failing keeps the others
+        except Exception as e:  # noqa: BLE001 - one window failing keeps the others
+            report(k / len(windows), f'AI reading the whole talk: part {k + 1} of {len(windows)} skipped ({str(e)[:60]})')
             continue
         for c in (out.get('clips') if isinstance(out, dict) else out) or []:
             try:

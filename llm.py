@@ -143,6 +143,10 @@ def _scrub(text, key):
     return re.sub(r'(?i)(bearer\s+)[A-Za-z0-9._\-]+', r'\1***', text)[-300:]
 
 
+class AnswerCutOff(Exception):
+    """The model stopped at the output cap (finish_reason 'length'), so the answer is incomplete."""
+
+
 def _chat(cfg, prompt, budget, temperature, json_mode, timeout=60):
     body = {'model': cfg['model'], 'messages': [{'role': 'user', 'content': prompt}], 'temperature': temperature, 'max_tokens': int(budget)}
     if json_mode:
@@ -153,7 +157,10 @@ def _chat(cfg, prompt, budget, temperature, json_mode, timeout=60):
     req = urllib.request.Request(cfg['base_url'] + '/chat/completions', json.dumps(body).encode(), headers)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         data = json.loads(r.read(4_000_000).decode('utf-8', 'replace'))
-    return str(data['choices'][0]['message']['content'] or '')
+    choice = data['choices'][0]
+    if str(choice.get('finish_reason')) == 'length':     # the output cap was reached: the answer is cut off
+        raise AnswerCutOff('the answer stopped at the output cap')
+    return str(choice['message']['content'] or '')
 
 
 def cloud_complete(prompt, budget=250, temperature=.25, json_mode=True):
@@ -161,9 +168,16 @@ def cloud_complete(prompt, budget=250, temperature=.25, json_mode=True):
     if not cfg:
         raise RuntimeError('Cloud AI is not set up.')
     last = None
+    resent = False
     for attempt in range(3):
         try:
             return _chat(cfg, prompt, budget, temperature, json_mode)
+        except AnswerCutOff:
+            if resent:
+                raise                    # the larger resend was cut off too: the caller must know
+            resent = True
+            budget = min(int(budget) * 4, 4000)     # one different request, with room for the full answer
+            continue
         except urllib.error.HTTPError as e:
             last = e
             if e.code == 400 and json_mode:
@@ -193,7 +207,10 @@ def complete(model, payload):
         opts = payload.get('options') or {}
         return cloud_complete(payload['prompt'], opts.get('num_predict', 250), opts.get('temperature', .25), payload.get('format') == 'json')
     req = urllib.request.Request(OLLAMA + '/api/generate', json.dumps(payload).encode(), {'Content-Type': 'application/json'})
-    return json.load(urllib.request.urlopen(req, timeout=90))['response']
+    data = json.load(urllib.request.urlopen(req, timeout=90))
+    if str(data.get('done_reason')) == 'length':         # the output cap was reached: the answer is cut off
+        raise AnswerCutOff('the answer stopped at the output cap')
+    return data['response']
 
 
 def parse_json(text):
