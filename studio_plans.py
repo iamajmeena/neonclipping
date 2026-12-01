@@ -174,7 +174,11 @@ def dialogue_plan(words,start,end,mode,prompt,broll=None):
     if mode=="edit":
         instruction += (" Optional arrays zoom_indices, cue_indices and broll_indices refer to those same source passage indices. "
                         "Use them only for effects the user requests. A selected B-roll source is "+("available." if broll else "unavailable."))
-    answer=llm.parse_json(llm.complete(model,smart._payload(model,instruction,800)))
+    payload=smart._payload(model,instruction,800)
+    if not model.startswith(llm.PREFIX):
+        # Ollama's default context (4k on a small GPU) is smaller than this prompt can be: size it to the prompt at ~4 chars per token.
+        payload['options']['num_ctx']=max(4096,math.ceil(len(instruction)/4)+800+512)
+    answer=llm.parse_json(llm.complete(model,payload))
     indices=answer.get("indices")
     if not isinstance(indices,list) or any(type(i)!=int or not 0<=i<len(groups) for i in indices):
         raise ValueError("The model returned invalid cuts. Retry the plan.")
